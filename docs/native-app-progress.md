@@ -21,9 +21,11 @@
 
 **缺陷四：收起时的半透明"虚影"（用户 Release 录屏）**。收起瞬间整个面板溶成半透明、背景透出。逐帧取证 + fork 源码核对：fork 的 hide 只是 `ShowWindow(SW_HIDE)`，无代码级动画——是 **DWM 对窗口 show/hide 默认的约 200ms 透明度渐变过渡**。修复：`gv_platform.cpp` 新增 `styleFlyoutWindow` 的 Windows 分支——枚举本进程内 fork 类名（`RustdeskMultiWindow`）子窗口，逐个设置 `DWMWA_TRANSITIONS_FORCEDISABLED`，显隐变瞬时切换（fork 是外部 git 依赖改不了源码，在宿主插件设置；浮窗销毁重建后的新 HWND 随再次调用覆盖）；`onWindowCreated` 接线扩展到双平台（Windows 时机在创建后、首次 show 前，连首次淡入一起抑制）。程序化验证：注入托盘消息后隐藏延迟 5ms（瞬时 ✓）、浮窗矩形 400×286 与内容吻合、右对齐正确。
 
-**环境事件（非代码缺陷；同晚二轮取证细化）**：深夜连续注入测试时发现所有构建（含本轮前的 Debug 与**第 64 轮签名安装版 0.2.0.0**）托盘交互全部失效。二轮取证把两类失效分开：① **安装版**：`WM_CLOSE` 注入探针被正常处理（关闭策略按"托盘不可用"回退为退出，进程干净退出）——消息泵健康，实为 **`ensureTray` 失败**（反复强杀实例后 Explorer 通知区状态损坏，NIM_ADD 失败）→ handler 从未注册 → 托盘交互死；② **Debug 构建**：主窗口黑 + 平台线程 ~70% CPU 消息风暴（`NtUserGetMessage` 紧循环，分发持续但主窗口永不呈现，自我喂帧），UI 线程与全部 Dart isolate 空闲（运行时 `Service.controlWebServer` + VM 服务 getStack 取证，排除 Dart 层死循环）——黑窗为本轮之前的既有独立缺陷（e542970 旧代码同样黑，第 64 轮"截取盲区"结论需修正为"Debug 主窗口从未真正呈现"），风暴是其影子而非独立 bug。两者均需机器重启（开机时长 6.7 天未重启）后复验：安装版托盘注册、虚影③、多次开合、Debug 黑窗排查（后续可用 flutter_windows.dll 引擎符号 + VM 服务在健康环境下定位首帧不呈现的根因）。
+**环境事件（三轮取证终版）**：深夜注入测试出现的"托盘交互跨构建失效"最终拆解为两个真实原因加一个自造噪声。**自造噪声（最大误导源）**：托盘回调消息是 `WM_APP+1 = 0x8001`，注入脚本误用 0x0401 / 0x4001（WndProc 入口全量追踪 + 导出表解析 win32u 偏移定位到 NtUserGetMessage 后比对确认）——所有"点击死 / reopen 失败"皆为该噪声，应用代码无辜。**真实原因一（安装版）**：反复强杀实例损坏 Explorer 通知区状态 → `ensureTray` 失败 → handler 未注册（`WM_CLOSE` 探针走"托盘不可用→退出"回退证实）；**重启 Windows Explorer 即恢复**，无需重启整机。**真实原因二（Debug 构建，独立缺陷）**：主窗口黑 + 平台线程 ~70% CPU 消息风暴（`NtUserGetMessage` 紧循环），UI 线程与全部 Dart isolate 空闲（运行时 `Service.controlWebServer` + VM 服务 getStack 取证，排除 Dart 层死循环）——黑窗为本轮之前的既有独立缺陷（e542970 旧代码同样黑，第 64 轮"截取盲区"结论需修正为"Debug 主窗口从未真正呈现"），风暴是其影子；后续用引擎符号 + VM 服务在健康环境下定位首帧不呈现根因。
 
-验证：Dart analyze 零问题、77/77（含 3 项 anchoredFrame 回归：底边贴锚点 / 下翻顶边贴锚点 / macOS 逻辑点换算不漂移）；cargo fmt / clippy / Rust 152 未受影响（本轮未触 Rust）；ffi_test / engine_service 曾因本地 `target/release/gitaview_ffi.dll` 停在 ABI 1（10-30 旧产物，测试解析顺序 release 优先）而失败，重建后恢复全绿；cmake Debug / Release INSTALL 构建通过（免管理员路径）。用户实机复核（01:22-01:45 时段）：定位贴合 ✓、完整高度 ✓（缺陷一二的用户视频确认）；缺陷四与多次开合待机器重启后复验。
+**Explorer 重启后的复验（程序化，消息 0x8001）**：NIM_ADD 成功（add=1）；开合循环 ×2 全通——创建/定位/收起/重开全部正常；浮窗矩形 (1263,810,1663,1096) 400×286（100% DPI），**底边距任务栏 8px = 设计值** ✓；收起过渡 gdigrab 录屏 + 场景检测：4 次点击对应 4 个单帧场景切换（分值全部 ≈0.2333，无渐变中间帧），结合 DWM 属性已设与 5ms 隐藏延迟，虚影修复机制闭环；浮窗的 D3D 内容对 gdigrab 不可见（MPO 盲区，与既有记录一致），最终视觉确认待用户肉眼复核。
+
+验证：Dart analyze 零问题、77/77（含 3 项 anchoredFrame 回归：底边贴锚点 / 下翻顶边贴锚点 / macOS 逻辑点换算不漂移）；cargo fmt / clippy / Rust 152 未受影响（本轮未触 Rust）；ffi_test / engine_service 曾因本地 `target/release/gitaview_ffi.dll` 停在 ABI 1（10-30 旧产物，测试解析顺序 release 优先）而失败，重建后恢复全绿；cmake Debug / Release INSTALL 构建通过（免管理员路径）。用户实机复核（01:22-01:45 时段）：定位贴合 ✓、完整高度 ✓（缺陷一二的用户视频确认）。
 
 ### 第 64 轮记录（Windows 实机首轮验收 + zh-CN 构建链修复）
 
