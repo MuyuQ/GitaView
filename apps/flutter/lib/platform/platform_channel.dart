@@ -113,8 +113,10 @@ class GvPlatformChannel {
     return (result as num?)?.toInt() ?? -1;
   }
 
-  /// 浮窗子窗口样式（macOS 专属）：隐藏 fork 第二窗口的标题栏按钮簇并
-  /// 浮于普通窗口之上。Windows 浮窗样式由宿主窗口自负责，不要调用。
+  /// 浮窗子窗口样式收尾（每次创建浮窗后调用）：
+  /// - macOS：隐藏 fork 第二窗口的标题栏按钮簇并浮于普通窗口之上；
+  /// - Windows：禁用子窗口的 DWM 显隐过渡——DWM 对 show/hide 默认带
+  ///   约 200ms 透明度渐变，托盘浮窗收起时深色面板会溶成半透明虚影。
   Future<void> styleFlyoutWindow() async {
     await invoke('styleFlyoutWindow');
   }

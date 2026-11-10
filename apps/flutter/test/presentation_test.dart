@@ -251,6 +251,77 @@ void main() {
         (x: 712.0, y: 24.0, width: 352.0, height: 210.0),
       );
     });
+
+    test('anchoredFrame：实测高度重定位后底边仍贴图标上方间距（旧实现'
+        '顶边收缩的回归）', () {
+      const workArea = FlyoutBounds(0, 0, 1920, 1040);
+      const anchor = FlyoutBounds(1800, 1040, 24, 40);
+      // 首帧按估算高（420 逻辑 × 1.25 = 525 物理）定位。
+      final estimate = TrayFlyoutPresentation.anchoredFrame(
+        workArea: workArea,
+        anchor: anchor,
+        width: 500,
+        height: 525,
+        scale: 1.25,
+        logicalUnits: false,
+      );
+      // 实测内容高（144 逻辑 × 1.25 = 180 物理）重算定位。
+      final measured = TrayFlyoutPresentation.anchoredFrame(
+        workArea: workArea,
+        anchor: anchor,
+        width: 500,
+        height: 180,
+        scale: 1.25,
+        logicalUnits: false,
+      );
+      // 底边 = 锚点顶 − gap(8×1.25=10)，估算帧与实测帧一致：收缩不留悬空。
+      expect(estimate.y + estimate.height, 1030.0);
+      expect(measured.y + measured.height, 1030.0);
+      // 右对齐与宽度不受高度重算影响。
+      expect(measured.x, estimate.x);
+      expect(measured.width, 500.0);
+    });
+
+    test('anchoredFrame：顶部任务栏下翻后重定位保持顶边贴图标下方', () {
+      const workArea = FlyoutBounds(0, 40, 1920, 1040);
+      const anchor = FlyoutBounds(1800, 0, 24, 40);
+      final estimate = TrayFlyoutPresentation.anchoredFrame(
+        workArea: workArea,
+        anchor: anchor,
+        width: 400,
+        height: 525,
+        scale: 1,
+        logicalUnits: false,
+      );
+      final measured = TrayFlyoutPresentation.anchoredFrame(
+        workArea: workArea,
+        anchor: anchor,
+        width: 400,
+        height: 180,
+        scale: 1,
+        logicalUnits: false,
+      );
+      // 顶边 = 锚点底 + gap(8)，两帧一致：向下展开时收缩不脱开图标。
+      expect(estimate.y, 48.0);
+      expect(measured.y, 48.0);
+      expect(measured.x, 1424.0);
+    });
+
+    test('anchoredFrame：macOS 逻辑点换算对实测高度不漂移', () {
+      final frame = TrayFlyoutPresentation.anchoredFrame(
+        workArea: const FlyoutBounds(0, 0, 1440, 900),
+        anchor: const FlyoutBounds(1200, 900, 20, 24),
+        width: 400,
+        height: 300,
+        scale: 2.0,
+        logicalUnits: true,
+      );
+      // 物理定位 (820, 584)（gap=16），除回缩放后恰为逻辑值。
+      expect(
+        frame,
+        (x: 410.0, y: 292.0, width: 200.0, height: 150.0),
+      );
+    });
   });
 
   group('RepositoryFilterPresentation（RepositoryFilterPresentationFacts）', () {

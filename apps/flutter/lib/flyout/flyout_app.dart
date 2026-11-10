@@ -8,21 +8,21 @@
 // - 三个动作（打开 / 刷新 / 退出）回传主窗口 isolate 决定（windowId 0）；
 // - 失焦自动隐藏（C# TrayFlyoutWindow Deactivated → Dismiss），Esc 同语义；
 //   系统关闭请求一律转为隐藏（子窗口不退出进程）；
-// - 每次内容变化后自量高度并保持底边锚定（浮窗从托盘向上展开，
-//   主窗口按估算高度定位，这里收缩到实际内容高度）。
+// - 每次内容变化后自量内容高度并回传宿主（flyoutMeasured）；窗口定位
+//   与尺寸只在宿主一处做（首帧估算高占位，实测回传后按真实高度重算，
+//   底边贴托盘图标）——子窗口不再自行 setFrame。
 library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import '../contracts/contracts.dart';
-import '../presentation/tray_flyout_presentation.dart';
 import '../ui/flyout_window.dart';
 
 SummarySnapshot? _decodeSummary(String? json) {
@@ -137,7 +137,13 @@ class _FlyoutScaffold extends StatefulWidget {
 }
 
 class _FlyoutScaffoldState extends State<_FlyoutScaffold> {
-  final GlobalKey _contentKey = GlobalKey();
+  // 最近一次内容自然尺寸（_MeasureSize 在布局期回调，这里只存值）。
+  Size? _contentSize;
+  // 每次快照变化都要向宿主重报一次：宿主 show() 会把窗口重置回估算高，
+  // 内容尺寸没变时 _MeasureSize 不会再回调，复开的浮窗会停在估算高上
+  // （底边一段空白）。
+  bool _needReport = true;
+  bool _reportScheduled = false;
 
   @override
   Widget build(BuildContext context) {
@@ -153,18 +159,23 @@ class _FlyoutScaffoldState extends State<_FlyoutScaffold> {
         child: ValueListenableBuilder<SummarySnapshot?>(
           valueListenable: widget.summary,
           builder: (context, summary, _) {
-            // 内容高度随关注列表变化：每帧后校准窗口高度。
-            SchedulerBinding.instance
-                .addPostFrameCallback((_) => unawaited(_autoSize()));
-            // 测量点必须收缩到内容真实高度：Navigator 页给的是撑满窗口的
-            // 紧约束，直接量 KeyedSubtree 会量到窗口高度，校准恒为空操作
-            // （表现为窗口比内容高出一截的底部空白）。Align heightFactor:1
-            // 让被测框 = 内容自然高度，宽度仍撑满。
-            return Align(
+            _requestReport();
+            // 测量必须与窗口约束解耦：Navigator 页给的是撑满窗口的紧约束，
+            // 受界测量在「窗口偏矮的布局帧」（如子窗口首帧早于宿主定位，落
+            // 在 fork 默认尺寸）会把钳制后的窗口高度当成内容高度上报，宿主
+            // 照报定窗后窗口高度不再变化，浮窗被永久钉矮（Release 实机复
+            // 现：正文与按钮行被裁且不再恢复）。OverflowBox 给内容无界高
+            // 度，Column.min 永远量到自然高度，钳制陷阱不再存在；窗口偏矮
+            // 的瞬态直接画出界（clipBehavior 默认 none），下一帧宿主按实测
+            // 自然高重定位收敛。
+            return OverflowBox(
               alignment: Alignment.topCenter,
-              heightFactor: 1,
-              child: KeyedSubtree(
-                key: _contentKey,
+              minWidth: 0,
+              maxWidth: double.infinity,
+              minHeight: 0,
+              maxHeight: double.infinity,
+              child: _MeasureSize(
+                onChange: _onContentSize,
                 child: FlyoutWindowContent(
                   summary: summary,
                   onOpen: () => widget.onOpen(),
@@ -179,33 +190,73 @@ class _FlyoutScaffoldState extends State<_FlyoutScaffold> {
     );
   }
 
-  Future<void> _autoSize() async {
-    final contentContext = _contentKey.currentContext;
-    if (contentContext == null || !mounted) return;
-    final logicalHeight = contentContext.size?.height;
-    if (logicalHeight == null || logicalHeight <= 0) return;
-    // 窗口 API 单位：macOS（fork）为左上原点逻辑点，直接用逻辑高；
-    // Windows 为物理像素，按设备像素比放大。
-    final dpr = View.of(context).devicePixelRatio;
-    final nativeHeight = Platform.isMacOS ? logicalHeight : logicalHeight * dpr;
-    final controller = WindowController.fromWindowId(widget.windowId);
-    final frame = await controller.getFrame();
-    if (Platform.isWindows) {
-      // 宿主未定位（宽度还是 fork 默认 1280）时跳过：x/y 可能是 fork 默认
-      // 起点，按它回写会把浮窗钉在屏角。show() 末尾的 summary 推送会再触发
-      // 一轮校准，最终一定按宿主定位后的帧收敛。
-      final expectedWidth =
-          TrayFlyoutPresentation.flyoutLogicalWidth * dpr;
-      if ((frame.width - expectedWidth).abs() > 2.0) return;
+  void _onContentSize(Size size) {
+    _contentSize = size;
+    _requestReport();
+  }
+
+  void _requestReport() {
+    _needReport = true;
+    if (_reportScheduled) return;
+    _reportScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _reportScheduled = false;
+      unawaited(_reportHeight());
+    });
+  }
+
+  /// 上报内容自然高度（逻辑 px）给宿主；换算与窗口定位只在宿主一处做。
+  ///
+  /// 旧实现在这里自行 setFrame 且保持顶边收缩——浮窗从托盘向上展开时，
+  /// 底边被抬高空出「估算高 − 实际高」的一段，浮窗脱开托盘图标。
+  Future<void> _reportHeight() async {
+    if (!mounted || !_needReport) return;
+    final logicalHeight = _contentSize?.height;
+    if (logicalHeight == null || logicalHeight <= 0) {
+      // 尺寸未就绪：保留待报标记，下一帧（_MeasureSize 回调或快照推送）再报。
+      return;
     }
-    if ((frame.height - nativeHeight).abs() < 1.0) return;
-    // 顶边保持不动：浮窗顶边锚在托盘图标下方（TrayFlyoutPresentation.position
-    // 已选好不越出工作区的位置），高度只向下伸缩到实际内容高度。
-    await controller.setFrame(Rect.fromLTWH(
-      frame.left,
-      frame.top,
-      frame.width,
-      nativeHeight,
-    ));
+    _needReport = false;
+    try {
+      await DesktopMultiWindow.invokeMethod(
+          0, 'flyoutMeasured', {'height': logicalHeight});
+    } on Exception {
+      // 宿主通道未就绪（极早期帧）：排定下一帧重试。
+      _requestReport();
+    }
+  }
+}
+
+/// 子树尺寸变化监听（MeasureSize 模式）：布局后比较尺寸，变化即回调。
+/// 回调发生在布局期，只做轻量状态记录与 postFrame 排定，不做通道 I/O。
+class _MeasureSize extends SingleChildRenderObjectWidget {
+  final ValueChanged<Size> onChange;
+
+  const _MeasureSize({required this.onChange, required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasureSize(onChange);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _RenderMeasureSize renderObject) {
+    renderObject.onChange = onChange;
+  }
+}
+
+class _RenderMeasureSize extends RenderProxyBox {
+  _RenderMeasureSize(this.onChange);
+
+  ValueChanged<Size> onChange;
+  Size? _previous;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (_previous != size) {
+      _previous = size;
+      onChange(size);
+    }
   }
 }

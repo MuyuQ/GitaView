@@ -146,6 +146,28 @@ abstract final class TrayFlyoutPresentation {
     );
   }
 
+  /// 定位 + 单位换算的组合：[position] 求锚定坐标（物理像素），[nativeFrame]
+  /// 换算成宿主窗口 API 单位。宿主首帧（估算高）定位与实测高度重定位共用
+  /// 本入口，保证两条路径永远同一几何语义；[width] / [height] 为物理宽高。
+  static ({double x, double y, double width, double height}) anchoredFrame({
+    required FlyoutBounds workArea,
+    required FlyoutBounds? anchor,
+    required int width,
+    required int height,
+    required double scale,
+    required bool logicalUnits,
+  }) {
+    final position =
+        TrayFlyoutPresentation.position(workArea, anchor, width, height, scale);
+    return nativeFrame(
+      position: position,
+      width: width,
+      height: height,
+      scale: scale,
+      logicalUnits: logicalUnits,
+    );
+  }
+
   /// C# `Math.Clamp(int, int, int)`；调用方保证 lower <= upper（与 C# 相同，
   /// 由 `Math.Max` 下界保护保证）。
   static int _clamp(int value, int lower, int upper) {

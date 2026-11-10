@@ -1,6 +1,7 @@
 #include "gv_platform.h"
 
 #include <appmodel.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <shellscalingapi.h>
 
@@ -18,6 +19,28 @@ constexpr int kTrayIconId = 1;
 constexpr int kMenuOpenMain = 1;
 constexpr int kMenuRefresh = 2;
 constexpr int kMenuExit = 3;
+// desktop_multi_window fork 的浮窗子窗口类名（其 flutter_window.cc
+// kFlutterWindowClassName）。
+constexpr wchar_t kMultiWindowClassName[] = L"RustdeskMultiWindow";
+
+// 浮窗子窗口禁用 DWM 显隐过渡：DWM 对 show/hide 默认带约 200ms 透明度
+// 渐变，托盘浮窗收起时深色面板会溶成半透明虚影（实机录屏取证）。fork
+// 是外部 git 依赖改不了源码，在宿主插件里枚举本进程的 fork 类名窗口
+// 逐一设置；幂等，浮窗销毁重建后的新 HWND 由再次调用覆盖。
+BOOL CALLBACK DisableDwmTransitions(HWND window, LPARAM) {
+  wchar_t class_name[32] = {};
+  if (GetClassNameW(window, class_name, ARRAYSIZE(class_name)) == 0 ||
+      lstrcmpW(class_name, kMultiWindowClassName) != 0) {
+    return TRUE;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(window, &pid);
+  if (pid != GetCurrentProcessId()) return TRUE;
+  BOOL disable = TRUE;
+  DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &disable,
+                        sizeof(disable));
+  return TRUE;
+}
 
 std::wstring ReadEnvironmentPath(const wchar_t* name) {
   DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
@@ -314,6 +337,13 @@ void GvPlatform::HandleMethodCall(
   }
   if (method == "getTrayContext") {
     SendTrayContext(std::move(result));
+    return;
+  }
+  if (method == "styleFlyoutWindow") {
+    // 浮窗子窗口（fork，类名 RustdeskMultiWindow）禁用 DWM 显隐过渡；
+    // macOS 同名方法在 Swift 侧实现各自的形态收尾。
+    EnumWindows(DisableDwmTransitions, 0);
+    result->Success(flutter::EncodableValue(true));
     return;
   }
   if (method == "getStartupTaskState") {

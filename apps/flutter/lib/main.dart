@@ -285,10 +285,12 @@ class _GitaViewAppState extends State<GitaViewApp>
   }
 
   late final FlyoutWindowHost flyout = FlyoutWindowHost(
-    // macOS：子窗口创建后由宿主插件调浮窗形态收尾；Windows 子窗口本身
-    // 即无边框弹出窗，无需调整。
+    // 子窗口创建后由宿主插件做浮窗形态收尾：macOS 隐藏标题栏按钮簇并
+    // 置顶；Windows 禁用 DWM 显隐过渡（否则收起时面板溶成半透明虚影）。
     onWindowCreated:
-        Platform.isMacOS ? widget.platform.styleFlyoutWindow : null,
+        (Platform.isMacOS || Platform.isWindows)
+            ? widget.platform.styleFlyoutWindow
+            : null,
   );
   final ProtocolNavigation _protocol = ProtocolNavigation();
   bool _exitRequested = false;
@@ -309,8 +311,9 @@ class _GitaViewAppState extends State<GitaViewApp>
       });
       // 引擎启动 + 托盘 + 深链就绪（对应 C# App.OnLaunched 序列）。
       unawaited(_bootstrap());
-      // 子窗口动作回传（打开 / 刷新 / 退出），两端共用同一浮窗链路。
-      DesktopMultiWindow.setMethodHandler(_onFlyoutAction);
+      // 子窗口回传（打开 / 刷新 / 退出动作 + 实测内容高度），两端共用
+      // 同一浮窗链路。
+      DesktopMultiWindow.setMethodHandler(_onFlyoutMessage);
     } else {
       // 其余平台（Linux 开发）同样启动引擎（共享核心在 macOS CI 有覆盖）。
       unawaited(widget.service.start().then((_) {
@@ -393,8 +396,17 @@ class _GitaViewAppState extends State<GitaViewApp>
     }
   }
 
-  /// 浮窗按钮动作（子窗口 isolate 经 DesktopMultiWindow 回传）。
-  Future<Object?> _onFlyoutAction(MethodCall call, int fromWindowId) async {
+  /// 子窗口 isolate 经 DesktopMultiWindow 的回传：动作（打开 / 刷新 /
+  /// 退出）与实测内容高度（宿主按真实高度重算浮窗定位）。
+  Future<Object?> _onFlyoutMessage(MethodCall call, int fromWindowId) async {
+    if (call.method == 'flyoutMeasured') {
+      final args = call.arguments;
+      final height = args is Map ? args['height'] : null;
+      if (height is num) {
+        await flyout.onMeasured(height.toDouble());
+      }
+      return null;
+    }
     if (call.method != 'flyoutAction') return null;
     final args = call.arguments;
     final action = args is Map ? args['action'] as String? : null;

@@ -13,7 +13,8 @@
 // - 宿主 → Dart 调用：onTrayLeftClick()、onTrayMenuAction(int index)
 //   （1=打开主程序 2=刷新 3=退出）。
 // - Dart → 宿主调用：getSystemPaths / ensureTray / removeTray /
-//   getTrayContext / getStartupTaskState / openTarget。
+//   getTrayContext / getStartupTaskState / openTarget / styleFlyoutWindow
+//   （Windows：浮窗子窗口禁用 DWM 显隐过渡；macOS 在 Swift 侧实现）。
 #pragma once
 
 #include <windows.h>
