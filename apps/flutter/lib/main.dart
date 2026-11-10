@@ -368,6 +368,19 @@ class _GitaViewAppState extends State<GitaViewApp>
         onTrayLeftClick: _toggleFlyout,
         onTrayMenuAction: _onTrayMenuAction,
       );
+      // 浮窗预创建：第二引擎冷启动 1-3 秒，启动后延迟 2 秒在后台完成，
+      // 首次托盘点击即开即显。失败无碍——首次点击仍走完整创建流程。
+      unawaited(_preloadFlyout());
+    }
+  }
+
+  /// 后台预创建浮窗子窗口（不显示）。
+  Future<void> _preloadFlyout() async {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    try {
+      await flyout.preload(summary: widget.service.summary);
+    } on Exception {
+      // 预创建失败不阻断功能。
     }
   }
 

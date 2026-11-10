@@ -47,6 +47,12 @@ final class FlyoutWindowHost {
 
   bool get isVisible => _visible;
 
+  /// 预创建浮窗子窗口（不显示）：引擎冷启动 1-3 秒，应用启动时后台完成，
+  /// 首次托盘点击免去冷启动、即开即显。已存在时为空操作。
+  Future<void> preload({required SummarySnapshot? summary}) async {
+    await _ensureWindow(summary: summary);
+  }
+
   /// 托盘左键：显示 / 收起浮窗。
   Future<void> toggle({
     required TrayContext tray,
@@ -63,30 +69,35 @@ final class FlyoutWindowHost {
     await show(tray: tray, summary: summary);
   }
 
+  /// 创建浮窗子窗口（已存在时为空操作）。创建即完成引擎冷启动与形态
+  /// 收尾，窗口保持隐藏；定位与显示由 [show] 负责。
+  Future<void> _ensureWindow({required SummarySnapshot? summary}) async {
+    if (_window != null) return;
+    _window = await DesktopMultiWindow.createWindow(
+        summary == null ? '' : jsonEncode(summary.toJson()));
+    if (Platform.isMacOS) {
+      // 浮窗形态收尾仅 macOS 需要：fork 的 resizable/setMovable 是 macOS
+      // 专属方法（Windows 侧回 NotImplemented）。
+      await _window!.resizable(false);
+      await _window!.setMovable(false);
+    } else if (Platform.isWindows) {
+      // fork 在 Windows 用 WS_OVERLAPPEDWINDOW 创建子窗口——带标准标题栏
+      // （最小化/最大化/关闭），托盘弹出窗不该有这些。showTitleBar(false)
+      // 走 fork 的 WM_NCCALCSIZE 隐藏分支去除系统边框（RustDesk 式无边框）；
+      // 关闭走浮窗内「退出」，隐藏走失焦与托盘开合。
+      await _window!.showTitleBar(false);
+      // 窗口已建、尚未 show：现在禁用 DWM 显隐过渡，连首次淡入一起抑制，
+      // 收起/显示都是瞬时切换（styleFlyoutWindow 的 Windows 分支）。
+      await onWindowCreated?.call();
+    }
+  }
+
   /// 按托盘上下文定位并显示（已存在则复用同一子窗口）。
   Future<void> show({
     required TrayContext tray,
     required SummarySnapshot? summary,
   }) async {
-    if (_window == null) {
-      _window = await DesktopMultiWindow.createWindow(
-          summary == null ? '' : jsonEncode(summary.toJson()));
-      if (Platform.isMacOS) {
-        // 浮窗形态收尾仅 macOS 需要：fork 的 resizable/setMovable 是 macOS
-        // 专属方法（Windows 侧回 NotImplemented）。
-        await _window!.resizable(false);
-        await _window!.setMovable(false);
-      } else if (Platform.isWindows) {
-        // fork 在 Windows 用 WS_OVERLAPPEDWINDOW 创建子窗口——带标准标题栏
-        // （最小化/最大化/关闭），托盘弹出窗不该有这些。showTitleBar(false)
-        // 走 fork 的 WM_NCCALCSIZE 隐藏分支去除系统边框（RustDesk 式无边框）；
-        // 关闭走浮窗内「退出」，隐藏走失焦与托盘开合。
-        await _window!.showTitleBar(false);
-        // 窗口已建、尚未 show：现在禁用 DWM 显隐过渡，连首次淡入一起抑制，
-        // 收起/显示都是瞬时切换（styleFlyoutWindow 的 Windows 分支）。
-        await onWindowCreated?.call();
-      }
-    }
+    await _ensureWindow(summary: summary);
     // 记住本次锚定上下文：子窗口实测高度回传时按同一显示器/缩放重算定位。
     _tray = tray;
     final scale = tray.scale;
