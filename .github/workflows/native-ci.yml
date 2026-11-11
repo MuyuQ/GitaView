@@ -1,4 +1,5 @@
-# GitaView 原生应用 CI：验证共享核心与 Windows 应用，并上传无签名开发包。
+# GitaView 原生应用 CI：验证共享核心、Windows 应用（WinUI + Flutter）、
+# macOS Flutter 客户端编译，并上传无签名开发包。
 # 不监听发布标签，不发布正式安装包。
 name: native-ci
 
@@ -154,3 +155,35 @@ jobs:
           flutter pub get
           flutter analyze --no-pub
           flutter test --no-pub
+
+  macos-flutter:
+    # macOS Flutter 客户端编译验证：ad-hoc 签名的 Debug 构建不需要签名
+    # 身份（应用本体 Swift 代码此前从未被机器编译过，本 job 首次补上这层
+    # 验证）。产物附 libgitaview_ffi.dylib（Contents/MacOS）使其可直接
+    # 运行；GUI / 签名 / 公证 / 实机验收仍不在 CI 伪装。
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust FFI dylib
+        run: cargo build -p gitaview-ffi --release --locked
+      - name: Install Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Flutter pub get
+        working-directory: apps/flutter
+        run: flutter pub get
+      - name: Flutter build macOS (ad-hoc debug)
+        working-directory: apps/flutter
+        run: flutter build macos --debug --no-pub
+      - name: Bundle Rust FFI dylib into app
+        run: |
+          cp target/release/libgitaview_ffi.dylib             "build/macos/Build/Products/Debug/Runner.app/Contents/MacOS/"
+      - name: Upload dev artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitaview-flutter-macos-dev
+          path: apps/flutter/build/macos/Build/Products/Debug/Runner.app
+          if-no-files-found: error
