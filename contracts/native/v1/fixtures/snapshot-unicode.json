@@ -13,6 +13,7 @@
     {
       "id": "repo-frontend",
       "name": "前端应用",
+      "alias": "门户",
       "path": "/示例项目/前端应用",
       "groupId": "组-产品",
       "readState": "ok",
@@ -29,6 +30,7 @@
     {
       "id": "repo-docs-cn",
       "name": "文档中心",
+      "alias": null,
       "path": "/示例项目/文档中心",
       "groupId": "组-产品",
       "readState": "ok",

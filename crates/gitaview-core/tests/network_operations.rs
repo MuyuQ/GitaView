@@ -258,6 +258,77 @@ fn injected_short_timeout_maps_to_git_timeout() {
 }
 
 #[test]
+fn missing_origin_always_disables_network_operations() {
+    use Relation::*;
+    for operation in [
+        RepoGitOperation::Fetch,
+        RepoGitOperation::Pull,
+        RepoGitOperation::Push,
+    ] {
+        for relation in [Synced, LocalAhead, RemoteAhead, Diverged, NoRemote] {
+            assert_eq!(
+                validate_repo_operation(operation, relation, false),
+                Err(CoreError::OriginRequired)
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_directory_never_inherits_the_parent_repository() {
+    let temp = unique_temp_dir("gitaview_n05_nested");
+    let (parent, _) = init_repo_with_origin(&temp, "parent");
+    let old_repo = parent.join("old-repo");
+    fs::create_dir_all(&old_repo).unwrap();
+    assert!(branch_state(&old_repo).is_err());
+    assert_eq!(
+        run_op(
+            &OperationLocks::new(),
+            &old_repo,
+            RepoGitOperation::Fetch,
+            true
+        ),
+        Err(CoreError::GitFailed)
+    );
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn local_branch_and_tag_names_cannot_shadow_the_origin_ref() {
+    let temp = unique_temp_dir("gitaview_n05_ambiguous");
+    let (repo, _) = init_repo_with_origin(&temp, "repo");
+    test_git(&repo, &["commit", "--allow-empty", "-m", "initial"]);
+    test_git(&repo, &["push", "-u", "origin", "main"]);
+    test_git(&repo, &["commit", "--allow-empty", "-m", "ahead"]);
+    test_git(&repo, &["branch", "origin/main"]);
+    let state = branch_state(&repo).unwrap();
+    assert_eq!(state.relation, Relation::LocalAhead);
+    assert_eq!(state.ahead, 1);
+    assert_eq!(state.remote_branch.as_deref(), Some("main"));
+    test_git(&repo, &["branch", "-m", "renamed"]);
+    test_git(&repo, &["tag", "renamed"]);
+    let state = branch_state(&repo).unwrap();
+    assert_eq!(state.branch, "renamed");
+    assert_eq!(state.remote_branch.as_deref(), Some("main"));
+    assert_eq!(state.relation, Relation::LocalAhead);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn origin_tracking_ref_without_url_is_not_a_usable_remote() {
+    let temp = unique_temp_dir("gitaview_n05_no_url");
+    let (repo, _) = init_repo_with_origin(&temp, "repo");
+    test_git(&repo, &["commit", "--allow-empty", "-m", "initial"]);
+    test_git(&repo, &["push", "-u", "origin", "main"]);
+    test_git(&repo, &["config", "--unset", "remote.origin.url"]);
+    let state = branch_state(&repo).unwrap();
+    assert!(!state.has_remote);
+    assert!(state.remote_branch.is_none());
+    assert_eq!(state.relation, Relation::NoRemote);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn validate_rules_cover_the_full_operation_table() {
     use Relation::*;
     let ok = |op, relation, has_origin| validate_repo_operation(op, relation, has_origin).is_ok();

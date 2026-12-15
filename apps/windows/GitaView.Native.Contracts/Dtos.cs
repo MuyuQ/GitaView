@@ -75,6 +75,9 @@ public sealed record RepoStatus
     public required string Name { get; init; }
     public required string Path { get; init; }
     public string? GroupId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Alias { get; init; }
     public required ReadState ReadState { get; init; }
     public Relation? Relation { get; init; }
     public string? Branch { get; init; }
@@ -177,6 +180,9 @@ public sealed record RepoSettings
     public required string Name { get; init; }
     public required string Path { get; init; }
     public string? GroupId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Alias { get; init; }
 }
 
 public sealed record GroupSettings
@@ -201,12 +207,21 @@ public sealed record RepoGroupAssignment
     public string? GroupId { get; init; }
 }
 
+public sealed record RepoAliasAssignment
+{
+    public required string RepoId { get; init; }
+    public string? Alias { get; init; }
+}
+
 public sealed record SettingsEditable
 {
     public required IReadOnlyList<GroupSettings> Groups { get; init; }
     public string? DefaultGroupId { get; init; }
     public required RefreshPolicy Refresh { get; init; }
     public IReadOnlyList<RepoGroupAssignment> RepoGroups { get; init; } = [];
+
+    // 空列表保留全部别名；清除别名必须明确列出对应仓库。
+    public IReadOnlyList<RepoAliasAssignment> RepoAliases { get; init; } = [];
 }
 
 public sealed record SettingsSaveInput

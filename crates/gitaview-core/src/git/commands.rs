@@ -318,29 +318,38 @@ fn kind_code(kind: &GitCommandError) -> &'static str {
     }
 }
 
-/// 比较分支解析：属于本地状态读取链，经调用方传入的 `git` 闭包执行
-///（branch_state_monitored 的进程限定线程快照路径），不单独走全系统线程快照。
+/// 可选 Git 项缺失时命令可非零退出；超时、停止或 Git 不可用不能伪装成缺项。
+fn optional_git(
+    result: Result<String, GitCommandError>,
+) -> Result<Option<String>, GitCommandError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(GitCommandError::Failed(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// 始终用完整远程引用比较；分支改名时保留 origin 上游，否则回退同名分支。
 fn comparison_ref(
     git: &dyn Fn(&[&str]) -> Result<String, GitCommandError>,
     branch: &str,
-    has_remote: bool,
-) -> Option<String> {
-    if let Ok(upstream) = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) {
-        if upstream.starts_with("origin/") {
-            return Some(upstream);
+) -> Result<Option<String>, GitCommandError> {
+    if let Some(upstream) = optional_git(git(&["rev-parse", "--symbolic-full-name", "@{u}"]))? {
+        if upstream.starts_with("refs/remotes/origin/") {
+            return Ok(Some(upstream));
         }
     }
+    let full = format!("refs/remotes/origin/{branch}");
+    Ok(optional_git(git(&["rev-parse", "--verify", "--quiet", &full]))?.map(|_| full))
+}
 
-    if !has_remote {
-        return None;
+fn divergence_counts(counts: &str) -> Result<(u32, u32), GitCommandError> {
+    let mut parts = counts.split_whitespace();
+    let mut number = || parts.next().and_then(|part| part.parse::<u32>().ok());
+    match (number(), number(), parts.next()) {
+        (Some(ahead), Some(behind), None) => Ok((ahead, behind)),
+        _ => Err(GitCommandError::Failed("无法读取 Git 分支差异计数".into())),
     }
-
-    // origin 同名分支后备：本地分支改名后仍比较 origin 上的目标分支。
-    let origin_branch = format!("origin/{branch}");
-    let full_origin_ref = format!("refs/remotes/{origin_branch}");
-    git(&["rev-parse", "--verify", "--quiet", &full_origin_ref])
-        .ok()
-        .map(|_| origin_branch)
 }
 
 /// 分支比较状态。提取自参考实现，字段语义与旧版一致；hasCommit 为探针补充。
@@ -369,33 +378,34 @@ pub fn branch_state_monitored(
 ) -> Result<GitBranchState, GitCommandError> {
     // 分支状态读取全部是本地读命令：Direct 路径不遍历全系统线程。
     let git = |args: &[&str]| run_git_status(repo_path, args, policy.status_timeout, stop);
-    let inside = git(&["rev-parse", "--is-inside-work-tree"])?;
+    // 已登记的子仓库可能被移走或不再独立。非空 prefix 表示 Git 找到了
+    // 父工作区；不得把父仓库的状态、远端或网络操作当成当前仓库的。
+    let inside = git(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])?;
     if inside != "true" {
-        return Err(GitCommandError::Failed("不是有效的 Git 工作区".into()));
+        return Err(GitCommandError::Failed(
+            "不是有效的 Git 工作区根目录".into(),
+        ));
     }
-    let branch = git(&["symbolic-ref", "--short", "HEAD"])
-        .or_else(|_| git(&["rev-parse", "--abbrev-ref", "HEAD"]))?;
-    let has_commit = git(&["rev-parse", "--verify", "HEAD"]).is_ok();
-    let raw_remote_url = git(&["config", "--get", "remote.origin.url"]).ok();
+    let branch = match optional_git(git(&["symbolic-ref", "--quiet", "HEAD"]))? {
+        Some(reference) => reference
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&reference)
+            .to_owned(),
+        None => git(&["rev-parse", "--abbrev-ref", "HEAD"])?,
+    };
+    let has_commit = optional_git(git(&["rev-parse", "--verify", "HEAD"]))?.is_some();
+    let raw_remote_url = optional_git(git(&["config", "--get", "remote.origin.url"]))?;
     let has_origin_remote = raw_remote_url
         .as_ref()
         .is_some_and(|url| !url.trim().is_empty());
     let remote_url = raw_remote_url.and_then(|url| normalize_remote_url(&url));
-    // 尚无提交或 detached：无法比较，按 no_remote 处理（has_remote 仍如实记录）。
-    if branch == "HEAD" || !has_commit {
-        return Ok(GitBranchState {
-            branch,
-            remote_branch: None,
-            relation: Relation::NoRemote,
-            ahead: 0,
-            behind: 0,
-            has_remote: has_origin_remote,
-            has_commit,
-            remote_url,
-        });
-    }
-
-    let Some(compare_ref) = comparison_ref(&git, &branch, has_origin_remote) else {
+    // 尚无提交、detached 或 origin 未配置 URL 时，没有可用的比较目标。
+    let compare_ref = if branch == "HEAD" || !has_commit || !has_origin_remote {
+        None
+    } else {
+        comparison_ref(&git, &branch)?
+    };
+    let Some(compare_ref) = compare_ref else {
         return Ok(GitBranchState {
             branch,
             remote_branch: None,
@@ -410,15 +420,7 @@ pub fn branch_state_monitored(
 
     let rev_range = format!("HEAD...{compare_ref}");
     let counts = git(&["rev-list", "--left-right", "--count", &rev_range])?;
-    let mut parts = counts.split_whitespace();
-    let ahead = parts
-        .next()
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(0);
-    let behind = parts
-        .next()
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(0);
+    let (ahead, behind) = divergence_counts(&counts)?;
     let relation = match (ahead, behind) {
         (0, 0) => Relation::Synced,
         (_, 0) => Relation::LocalAhead,
@@ -427,7 +429,9 @@ pub fn branch_state_monitored(
     };
 
     Ok(GitBranchState {
-        remote_branch: compare_ref.strip_prefix("origin/").map(str::to_owned),
+        remote_branch: compare_ref
+            .strip_prefix("refs/remotes/origin/")
+            .map(str::to_owned),
         branch,
         relation,
         ahead,
@@ -492,17 +496,17 @@ pub fn validate_repo_operation(
     has_origin: bool,
 ) -> Result<(), CoreError> {
     use Relation::*;
+    if !has_origin {
+        return Err(CoreError::OriginRequired);
+    }
     match (operation, relation) {
-        (RepoGitOperation::Fetch, _) if has_origin => Ok(()),
-        (RepoGitOperation::Fetch, _) => Err(CoreError::OriginRequired),
+        (RepoGitOperation::Fetch, _) => Ok(()),
         (RepoGitOperation::Pull, RemoteAhead | Diverged) => Ok(()),
         (RepoGitOperation::Pull, Synced | LocalAhead) => Err(CoreError::OperationUnavailable),
-        (RepoGitOperation::Pull, NoRemote) if has_origin => Err(CoreError::ComparisonRequired),
-        (RepoGitOperation::Pull, NoRemote) => Err(CoreError::OriginRequired),
+        (RepoGitOperation::Pull, NoRemote) => Err(CoreError::ComparisonRequired),
         (RepoGitOperation::Push, LocalAhead | Diverged) => Ok(()),
         (RepoGitOperation::Push, Synced | RemoteAhead) => Err(CoreError::OperationUnavailable),
-        (RepoGitOperation::Push, NoRemote) if has_origin => Err(CoreError::ComparisonRequired),
-        (RepoGitOperation::Push, NoRemote) => Err(CoreError::OriginRequired),
+        (RepoGitOperation::Push, NoRemote) => Err(CoreError::ComparisonRequired),
     }
 }
 
@@ -697,6 +701,29 @@ pub fn probe_repository(path: &str) -> ProbeResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_or_overflowing_counts_never_become_synced() {
+        assert_eq!(divergence_counts("3\t4").unwrap(), (3, 4));
+        for counts in ["", "1", "x 0", "0 0 0", "0 4294967296"] {
+            assert!(matches!(
+                divergence_counts(counts),
+                Err(GitCommandError::Failed(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn interrupted_optional_reads_do_not_fall_back_to_another_branch() {
+        for error in [
+            GitCommandError::Timeout,
+            GitCommandError::NotFound,
+            GitCommandError::Stopping,
+        ] {
+            let result = comparison_ref(&|_| Err(error.clone()), "main");
+            assert_eq!(result.unwrap_err(), error);
+        }
+    }
 
     #[test]
     fn permission_or_job_failure_is_not_missing_git() {

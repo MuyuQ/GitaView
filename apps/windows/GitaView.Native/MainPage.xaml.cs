@@ -439,7 +439,7 @@ public sealed partial class MainPage : Page
                 _rowCache.Add(row.Id, vm);
             }
             var view = RepoStatusView.From(row);
-            vm.Name = row.Name;
+            vm.Name = view.Name;
             vm.GroupDisplay = row.GroupId is { } groupId && _groupNames.TryGetValue(groupId, out var name) ? name : "—";
             vm.Branch = view.Branch is { Length: > 0 } branch ? branch : "—";
             vm.StatusLabel = StatusLabelOf(view);

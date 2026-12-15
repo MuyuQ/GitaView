@@ -6,37 +6,27 @@
 //! 与设置锁固定顺序（先设置后仓库槽），网络调用期间不持有任何设置锁。
 
 use crate::error::CoreError;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-#[derive(Default)]
-struct OperationSlot {
-    busy: bool,
-}
 
 /// 仓库网络操作槽位表。可克隆共享（内部 Mutex），引擎负责创建与回收。
 #[derive(Clone, Default)]
 pub struct OperationLocks {
-    slots: Arc<Mutex<HashMap<PathBuf, OperationSlot>>>,
+    slots: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 /// 持有期间该仓库不允许第二个网络操作；Drop 时释放。
 pub struct RepoOperationGuard {
-    slots: Arc<Mutex<HashMap<PathBuf, OperationSlot>>>,
+    slots: Arc<Mutex<HashSet<PathBuf>>>,
     key: PathBuf,
 }
 
 impl Drop for RepoOperationGuard {
     fn drop(&mut self) {
         if let Ok(mut slots) = self.slots.lock() {
-            if let Some(slot) = slots.get_mut(&self.key) {
-                slot.busy = false;
-            }
-            // 防御条目无限增长（理论上以仓库数为上限）。
-            if slots.len() > 256 {
-                slots.retain(|_, slot| !slot.busy);
-            }
+            // 表里只保留仍有守卫的路径；释放一个仓库不会影响其他仓库。
+            slots.remove(&self.key);
         }
     }
 }
@@ -53,11 +43,9 @@ impl OperationLocks {
             .slots
             .lock()
             .map_err(|_| CoreError::OperationUnavailable)?;
-        let slot = slots.entry(key.clone()).or_default();
-        if slot.busy {
+        if !slots.insert(key.clone()) {
             return Err(CoreError::RepoBusy);
         }
-        slot.busy = true;
         Ok(RepoOperationGuard {
             slots: Arc::clone(&self.slots),
             key,
@@ -89,6 +77,26 @@ mod tests {
 
         let _guard_a = locks.try_acquire(&repo_a).expect("repo A");
         let _guard_b = locks.try_acquire(&repo_b).expect("repo B");
+    }
+
+    #[test]
+    fn busy_slot_survives_many_other_repositories() {
+        let locks = OperationLocks::new();
+        let active = Path::new("active");
+        let guard = locks.try_acquire(active).unwrap();
+        for id in 0..300 {
+            drop(
+                locks
+                    .try_acquire(Path::new(&format!("other-{id}")))
+                    .unwrap(),
+            );
+        }
+        assert!(matches!(
+            locks.try_acquire(active),
+            Err(CoreError::RepoBusy)
+        ));
+        drop(guard);
+        assert!(locks.slots.lock().unwrap().is_empty(), "no idle entries");
     }
 
     #[test]

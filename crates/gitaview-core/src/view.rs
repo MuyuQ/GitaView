@@ -4,7 +4,7 @@
 //! 规则（实施说明 §8.2）：
 //! - 组计数基于全部仓库；状态计数只基于所选组，不随状态筛选或搜索缩小。
 //! - 行列表依次应用：分组 → 状态 / 读取失败筛选 → 搜索。
-//! - 搜索 name / path / branch / group name，按 Unicode lowercase 后包含匹配
+//! - 搜索 name / alias / path / branch / group name，按 Unicode lowercase 后包含匹配
 //!   （不承诺拼音检索）。
 //! - 排序：读取失败、pending、diverged、remote_ahead、local_ahead、synced、
 //!   no_remote；同档名称 lowercase 字典序，再按 ID 打破并列。
@@ -14,8 +14,9 @@
 
 use crate::model::{AppSnapshot, CompactCounts, ReadState, Relation, RepoStatus, SummaryCounts};
 use crate::settings::GroupSettings;
-use crate::summary::{compare_repos, summarize};
+use crate::summary::{summarize, summarize_rows, view_sort_rank};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// 状态筛选。pending 不是关系：仅 `All` 包含 pending 行（不新增关系筛选项）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -127,25 +128,36 @@ pub fn query_view(
 ) -> ViewResult {
     let (summary_counts, summary_compact) = summarize(&snapshot.repos);
 
-    // 组计数：基于全部仓库；只统计已定义分组。
-    let group_counts = groups
+    // 一次索引，保持设置中的分组顺序；计数不再为每个分组遍历全部仓库。
+    let group_index: HashMap<&str, usize> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| (group.id.as_str(), index))
+        .collect();
+    let mut group_counts = groups
         .iter()
         .map(|group| GroupCount {
             id: group.id.clone(),
             name: group.name.clone(),
-            count: snapshot
-                .repos
-                .iter()
-                .filter(|repo| repo.group_id.as_deref() == Some(group.id.as_str()))
-                .count() as u32,
+            count: 0,
         })
         .collect::<Vec<_>>();
+    let group_of = |repo: &RepoStatus| {
+        repo.group_id
+            .as_deref()
+            .and_then(|id| group_index.get(id))
+            .copied()
+    };
+    for repo in &snapshot.repos {
+        if let Some(index) = group_of(repo) {
+            group_counts[index].count += 1;
+        }
+    }
 
     // 协调 1：所选组不存在（被删除）→ 切回全部。
     let effective_group = query
         .group_id
-        .clone()
-        .filter(|id| groups.iter().any(|group| &group.id == id));
+        .filter(|id| group_index.contains_key(id.as_str()));
 
     // 分组后的行（状态计数与行筛选的共同基础）。
     let grouped: Vec<&RepoStatus> = snapshot
@@ -158,8 +170,11 @@ pub fn query_view(
         .collect();
 
     // 状态计数：只基于所选组，不随状态筛选或搜索缩小。
-    let owned_grouped: Vec<RepoStatus> = grouped.iter().map(|repo| (*repo).clone()).collect();
-    let (status_counts, _) = summarize(&owned_grouped);
+    let status_counts = if effective_group.is_some() {
+        summarize_rows(grouped.iter().copied()).0
+    } else {
+        summary_counts
+    };
 
     // 协调 2：所选状态在所选组中不存在 → 切回全部状态。
     let effective_filter = if query.relation_filter != RelationFilter::All
@@ -172,50 +187,37 @@ pub fn query_view(
         query.relation_filter
     };
 
-    // 行筛选：状态 → 搜索（name / path / branch / group name，lowercase 包含）。
-    let group_name_of = |repo: &RepoStatus| -> Option<String> {
-        repo.group_id
-            .as_ref()
-            .and_then(|id| groups.iter().find(|group| &group.id == id))
-            .map(|group| group.name.clone())
-    };
+    // 行筛选：状态 → 搜索（name / alias / path / branch / group name，lowercase 包含）。
     let needle = query.query.trim().to_lowercase();
+    let matching_groups: Vec<bool> = groups
+        .iter()
+        .map(|group| !needle.is_empty() && group.name.to_lowercase().contains(&needle))
+        .collect();
     let mut rows: Vec<RepoStatus> = grouped
         .into_iter()
         .filter(|repo| effective_filter.matches(repo))
         .filter(|repo| {
-            if needle.is_empty() {
-                return true;
-            }
-            let haystacks = [
-                Some(repo.name.to_lowercase()),
-                repo.alias.as_ref().map(|a| a.to_lowercase()),
-                Some(repo.path.to_lowercase()),
-                repo.branch.as_ref().map(|b| b.to_lowercase()),
-                group_name_of(repo).map(|name| name.to_lowercase()),
-            ];
-            haystacks
-                .iter()
+            needle.is_empty()
+                || group_of(repo).is_some_and(|index| matching_groups[index])
+                || [
+                    Some(repo.name.as_str()),
+                    repo.alias.as_deref(),
+                    Some(repo.path.as_str()),
+                    repo.branch.as_deref(),
+                ]
+                .into_iter()
                 .flatten()
-                .any(|haystack| haystack.contains(&needle))
+                .any(|text| text.to_lowercase().contains(&needle))
         })
         .cloned()
         .collect();
 
-    rows.sort_by(|left, right| {
-        compare_repos(
-            &(
-                left.read_state,
-                left.relation,
-                left.name.clone(),
-                left.id.clone(),
-            ),
-            &(
-                right.read_state,
-                right.relation,
-                right.name.clone(),
-                right.id.clone(),
-            ),
+    // 每行只构造一次排序键，避免每次比较都复制两个名称、两个 ID 并转小写。
+    rows.sort_by_cached_key(|row| {
+        (
+            view_sort_rank(row.read_state, row.relation),
+            row.name.to_lowercase(),
+            row.id.clone(),
         )
     });
 

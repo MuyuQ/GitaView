@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 324" width="640" height="324" role="img" aria-labelledby="title desc">
+  <title id="title">关注列表中的四个仓库：双方独有的提交数</title>
+  <desc id="desc">示意图。ci-runner 读取失败，双方提交数未知。backend-api 已分叉，本地独有三条，远端独有两条。docs-site 远端领先两条，mobile-app 本地领先四条。</desc>
+  <rect width="640" height="324" rx="16" fill="#f0f5f9"/>
+  <path d="M0 16Q0 0 16 0H624Q640 0 640 16V62H0Z" fill="#102b46"/>
+  <path d="M0 126H640V190H0Z" fill="#e0ecf4"/>
+  <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="24" fill="#102b46">
+    <g fill="#fff" font-weight="600">
+      <text x="19" y="40">仓库</text>
+      <text x="207" y="40">状态</text>
+      <text x="398" y="40" text-anchor="middle">本地独有</text>
+      <text x="552" y="40" text-anchor="middle">远端独有</text>
+    </g>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-weight="600">
+      <text x="19" y="103">ci-runner</text>
+      <text x="19" y="167">backend-api</text>
+      <text x="19" y="231">docs-site</text>
+      <text x="19" y="295">mobile-app</text>
+    </g>
+    <text x="207" y="103" fill="#992832">读取失败</text>
+    <text x="207" y="167" fill="#824a00" font-weight="600">已分叉</text>
+    <text x="207" y="231" fill="#1d569a">远端领先</text>
+    <text x="207" y="295" fill="#006656">本地领先</text>
+    <path d="M475 73V308" stroke="#8399ab" stroke-width="2"/>
+    <g fill="#007463">
+      <rect x="398" y="147" width="72" height="22" rx="4"/>
+      <rect x="374" y="275" width="96" height="22" rx="4"/>
+    </g>
+    <g fill="#215ca5">
+      <rect x="480" y="147" width="48" height="22" rx="4"/>
+      <rect x="480" y="211" width="48" height="22" rx="4"/>
+    </g>
+    <g text-anchor="middle" font-weight="700" font-size="26">
+      <text x="398" y="103" fill="#526878">—</text>
+      <text x="552" y="103" fill="#526878">—</text>
+      <text x="378" y="167">3</text>
+      <text x="548" y="167">2</text>
+      <text x="450" y="231">0</text>
+      <text x="548" y="231">2</text>
+      <text x="354" y="295">4</text>
+      <text x="500" y="295">0</text>
+    </g>
+  </g>
+</svg>

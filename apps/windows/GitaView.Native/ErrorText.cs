@@ -68,8 +68,12 @@ public record RepoStatusView(
     public bool? HasOrigin { get; init; }
     public bool? HasCommit { get; init; }
 
+    // 与 Flutter 主列表一致：保留目录名便于识别；查找和操作仍使用原始 ID。
+    public static string DisplayName(string name, string? alias) =>
+        string.IsNullOrWhiteSpace(alias) || alias == name ? name : $"{name}（{alias}）";
+
     public static RepoStatusView From(RepoStatus row) => new(
-        row.Id, row.Name, row.Branch ?? "", row.ReadState, row.Relation,
+        row.Id, DisplayName(row.Name, row.Alias), row.Branch ?? "", row.ReadState, row.Relation,
         row.Ahead, row.Behind, row.Error?.Code)
     {
         HasOrigin = row.HasOrigin,

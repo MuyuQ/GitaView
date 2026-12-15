@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 546" width="1080" height="546" role="img" aria-labelledby="title desc">
+  <title id="title">GitaView 关注列表：八个示例仓库先查哪四个</title>
+  <desc id="desc">示意图，取自 snapshot-mixed-8 样本。关注列表先后为 ci-runner 读取失败、backend-api 已分叉、docs-site 远端领先两次提交、mobile-app 本地领先四次提交。另有两个已同步、两个未比较。</desc>
+  <rect width="1080" height="546" rx="22" fill="#f2f6fa"/>
+  <g font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" fill="#102b46">
+    <text x="42" y="63" font-size="34" font-weight="700">8 个仓库，先看哪 4 个？</text>
+    <text x="1034" y="59" text-anchor="end" font-size="19" fill="#425d73">关注顺序示意图 · 非界面截图</text>
+    <path d="M42 94 H1038" stroke="#ccdae5" stroke-width="2"/>
+    <g fill="none" stroke="#89a0b4" stroke-width="3">
+      <path d="M155 280 H186 V214 Q186 198 202 198 H230"/>
+      <path d="M186 280 V423 Q186 439 202 439 H230 M186 375 H230"/>
+      <path d="M384 198 H411 V142 Q411 132 421 132 H446 M411 198 H446 M411 198 V321 Q411 330 421 330 H446 M411 264 H446" stroke="#2d6f91"/>
+    </g>
+    <circle cx="100" cy="280" r="64" fill="#133450"/>
+    <g fill="#fff" text-anchor="middle">
+      <text x="100" y="281" font-size="42" font-weight="700">8</text>
+      <text x="100" y="311" font-size="18">全部仓库</text>
+    </g>
+    <rect x="218" y="171" width="168" height="54" rx="12" fill="#145a76"/>
+    <text x="302" y="206" text-anchor="middle" fill="#fff" font-size="22" font-weight="700">关注列表 · 4</text>
+    <g fill="#dfe8ef">
+      <rect x="218" y="350" width="168" height="50" rx="12"/>
+      <rect x="218" y="414" width="168" height="50" rx="12"/>
+    </g>
+    <g font-size="21" font-weight="600" text-anchor="middle">
+      <text x="302" y="383">已同步 · 2</text>
+      <text x="302" y="447">未比较 · 2</text>
+    </g>
+    <g stroke="#fff" stroke-width="2">
+      <circle cx="461" cy="132" r="18" fill="#ae3241"/>
+      <circle cx="461" cy="198" r="18" fill="#995700"/>
+      <circle cx="461" cy="264" r="18" fill="#215ca5"/>
+      <circle cx="461" cy="330" r="18" fill="#007463"/>
+    </g>
+    <g font-size="18" text-anchor="middle" font-weight="700" fill="#fff">
+      <text x="461" y="139">1</text>
+      <text x="461" y="205">2</text>
+      <text x="461" y="271">3</text>
+      <text x="461" y="337">4</text>
+    </g>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700">
+      <text x="499" y="140">ci-runner</text>
+      <text x="499" y="206">backend-api</text>
+      <text x="499" y="272">docs-site</text>
+      <text x="499" y="338">mobile-app</text>
+    </g>
+    <g font-size="21">
+      <text x="682" y="140" fill="#962333" font-weight="700">读取失败</text>
+      <text x="682" y="206" fill="#925100" font-weight="700">已分叉</text>
+      <text x="682" y="272" fill="#215ca5" font-weight="700">远端领先</text>
+      <text x="682" y="338" fill="#006656" font-weight="700">本地领先</text>
+      <text x="816" y="140">先查目录和 Git</text>
+      <text x="816" y="206">本地 3 条，远端 2 条</text>
+      <text x="816" y="272">远端独有 2 条提交</text>
+      <text x="816" y="338">本地独有 4 条提交</text>
+    </g>
+    <path d="M445 374 H1038" stroke="#ccdae5" stroke-width="2"/>
+    <g font-size="19" fill="#425d73">
+      <text x="445" y="421">已同步：只说明已知的提交一致，不代表工作区干净。</text>
+      <text x="445" y="458">未比较：检查是否有远端，以及能否找到对应的分支。</text>
+    </g>
+    <text x="42" y="516" font-size="18" fill="#49647c">示例中没有待读项。关注列表最多显示 10 项，未列出的仓库不一定都已同步。</text>
+  </g>
+</svg>

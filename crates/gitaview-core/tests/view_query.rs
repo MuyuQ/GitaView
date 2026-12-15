@@ -381,3 +381,28 @@ fn engine_view_query_uses_current_state_and_groups() {
     ));
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn duplicate_lowercase_names_sort_by_id_and_keep_group_counts() {
+    let mut snapshot = load_snapshot("snapshot-mixed-8.json");
+    let mut row = snapshot.repos[0].clone();
+    row.name = "aPi".into();
+    row.id = "repo-z".into();
+    let mut other = row.clone();
+    other.name = "API".into();
+    other.id = "repo-a".into();
+    snapshot.repos = vec![row, other];
+    let groups = groups(&[("empty", "Empty"), ("group-backend", "DÉVELOPPEMENT")]);
+    let result = query_view(
+        &snapshot,
+        &groups,
+        ViewQuery {
+            query: "dévelop".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(row_ids(&result), vec!["repo-a", "repo-z"]);
+    assert_eq!(result.groups[0].count, 0);
+    assert_eq!(result.groups[1].count, 2);
+    assert_eq!(result.status_counts, result.summary_counts);
+}

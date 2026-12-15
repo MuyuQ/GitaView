@@ -143,13 +143,8 @@ mod tests {
         let repo = temp.join("repo");
         fs::create_dir_all(repo.join(".git")).unwrap();
         let canonical = normalize_repo_path(&repo).unwrap();
-        // Windows 大小写不同的写法规范化后应命中同一条记录。
-        let mut variant = canonical.clone();
-        if let Some(name) = canonical.file_name().and_then(|n| n.to_str()) {
-            variant.pop();
-            variant.push(name.to_uppercase());
-        }
-        let variant_canonical = normalize_repo_path(&variant).unwrap();
+        // .git/.. 是跨文件系统的路径别名；大小写变体只在实际为同一目录时去重。
+        let variant_canonical = normalize_repo_path(&repo.join(".git").join("..")).unwrap();
         let records = vec![RepoRecord {
             id: "repo".into(),
             name: "repo".into(),
@@ -157,6 +152,16 @@ mod tests {
             group_id: None,
         }];
         assert!(find_by_canonical_path(&records, &variant_canonical).is_some());
+        let upper = temp.join("REPO");
+        let same_directory = upper.exists();
+        if !same_directory {
+            fs::create_dir_all(upper.join(".git")).unwrap();
+        }
+        let upper_canonical = normalize_repo_path(&upper).unwrap();
+        assert_eq!(
+            find_by_canonical_path(&records, &upper_canonical).is_some(),
+            same_directory
+        );
         fs::remove_dir_all(temp).unwrap();
     }
 }

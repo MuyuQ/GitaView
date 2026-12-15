@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 332" width="1080" height="332" role="img" aria-labelledby="title desc">
+  <title id="title">backend-api 的分叉示例</title>
+  <desc id="desc">从一个共同祖先分出两条线。本地 main 独有三条提交，远端跟踪分支 origin/main 独有两条提交。圆点表示提交，连线示意历史，不是应用截图。</desc>
+  <rect width="1080" height="332" rx="22" fill="#102b46"/>
+  <g font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" fill="#fff">
+    <text x="42" y="59" font-size="31" font-weight="700">backend-api 为什么是「已分叉」？</text>
+    <text x="1036" y="56" font-size="18" fill="#c2d6e8" text-anchor="end">提交历史示意 · 每个圆点代表一次提交</text>
+    <path d="M50 183 H150" stroke="#d5e4ee" stroke-width="5" stroke-linecap="round"/>
+    <path d="M150 183 C207 183 217 123 270 123 H599" fill="none" stroke="#72e3cf" stroke-width="5"/>
+    <path d="M150 183 C207 183 217 243 270 243 H459" fill="none" stroke="#ffc47c" stroke-width="5"/>
+    <circle cx="150" cy="183" r="14" stroke="#d5e4ee" stroke-width="5" fill="#102b46"/>
+    <text x="70" y="231" fill="#e4edf5" font-size="20">共同祖先</text>
+    <g fill="#72e3cf" stroke="#102b46" stroke-width="4">
+      <circle cx="319" cy="123" r="16"/>
+      <circle cx="459" cy="123" r="16"/>
+      <circle cx="599" cy="123" r="16"/>
+    </g>
+    <g fill="#ffc47c" stroke="#102b46" stroke-width="4">
+      <circle cx="319" cy="243" r="16"/>
+      <circle cx="459" cy="243" r="16"/>
+    </g>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-weight="700" font-size="25">
+      <text x="654" y="131" fill="#72e3cf">main</text>
+      <text x="654" y="251" fill="#ffc47c">origin/main</text>
+    </g>
+    <text x="856" y="131" font-size="23">本地独有 3 条</text>
+    <text x="856" y="251" font-size="23">远端独有 2 条</text>
+    <text x="42" y="302" fill="#c2d6e8" font-size="19">刷新读取本地记录。要核对服务器最新状态，先执行 Fetch，再检查两边的提交。</text>
+  </g>
+</svg>

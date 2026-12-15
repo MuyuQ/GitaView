@@ -59,6 +59,12 @@ pub fn compare_repos(
 /// 摘要始终覆盖传入的全部仓库；紧凑四桶 error 计入 needs_attention，
 /// pending 单独计数，四桶之和 + pending = total。
 pub fn summarize(repos: &[RepoStatus]) -> (SummaryCounts, CompactCounts) {
+    summarize_rows(repos.iter())
+}
+
+pub(crate) fn summarize_rows<'a>(
+    repos: impl ExactSizeIterator<Item = &'a RepoStatus>,
+) -> (SummaryCounts, CompactCounts) {
     let mut counts = SummaryCounts {
         total: repos.len() as u32,
         synced: 0,
@@ -101,7 +107,7 @@ pub fn project_summary(snapshot: &AppSnapshot) -> SummarySnapshot {
         if attention_rank(repo.read_state, repo.relation).is_some() {
             attention.push(SummaryRepo {
                 id: repo.id.clone(),
-                // 别名优先：浮窗行与主界面展示同一显示名。
+                // 浮窗空间有限，只投影别名或目录名；主列表仍保留原始名称。
                 name: repo.alias.clone().unwrap_or_else(|| repo.name.clone()),
                 read_state: repo.read_state,
                 relation: repo.relation,
@@ -153,7 +159,7 @@ pub enum Staleness {
 
 impl SummarySnapshot {
     /// 以当前 Unix 毫秒时间计算新鲜度。
-    /// 开启定时刷新：now >= last + 2*interval 为 Stale（等于阈值仍 Fresh）。
+    /// 开启定时刷新：距最后一次成功严格超过两个间隔才算过期。
     pub fn staleness(&self, now_ms: u64) -> Staleness {
         if !self.refresh_policy.enabled {
             return Staleness::Manual;

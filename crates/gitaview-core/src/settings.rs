@@ -7,10 +7,12 @@
 //! - 路径由宿主注入，不查询或导入其他应用的设置目录。
 //! - 事务顺序：校验候选 → 原子落盘 → 提交内存与 revision。写入失败不改变内存 / revision /
 //!   对外投影；写入串行化，不丢失已完成的写入。
-//! - settings_save 只改分组、归属、默认组与刷新偏好；添加 / 移除走专用入口，
+//! - settings_save 只改分组、归属、别名、默认组与刷新偏好；添加 / 移除走专用入口，
 //!   expectedRevision 不匹配 → SETTINGS_CONFLICT。
 //! - 移除仓库按统一顺序：短暂设置读定位路径 → 仓库操作槽（忙 → REPO_BUSY）→
 //!   再复核仍存在后修改；网络忙时不移除。
+
+mod edit;
 
 use crate::error::CoreError;
 use crate::git::operation_lock::OperationLocks;
@@ -38,7 +40,7 @@ pub struct RepoSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
     /// 用户设置的显示别名（帮助快速识别）。空 / 空白 = 未设置；
-    /// 界面在设置时显示别名，未设置时显示目录名。
+    /// 原名保留在 name，主列表和浮窗可分别决定如何显示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
 }
@@ -121,19 +123,6 @@ pub struct RepoAliasAssignment {
 
 /// 别名上限（字符数）。超限 → INVALID_ARGUMENT。
 pub const ALIAS_MAX_CHARS: usize = 64;
-
-/// 规范化别名输入：去除首尾空白；空白串 = 未设置（None）。
-fn normalize_alias(raw: Option<&str>) -> Result<Option<String>, CoreError> {
-    let Some(raw) = raw else { return Ok(None) };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().count() > ALIAS_MAX_CHARS {
-        return Err(CoreError::InvalidArgument);
-    }
-    Ok(Some(trimmed.to_string()))
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -240,53 +229,7 @@ impl SettingsService {
     /// 校验失败（组名 / ID / 刷新范围 / 未知仓库）→ INVALID_ARGUMENT。
     /// 落盘失败 → SETTINGS_IO，内存保持提交前版本。
     pub fn save(&self, input: SettingsSaveInput) -> Result<SettingsData, CoreError> {
-        self.mutate(|current| {
-            if input.expected_revision != current.revision {
-                return Err(CoreError::SettingsConflict);
-            }
-            let editable = &input.settings;
-            validate_groups(&editable.groups)?;
-            validate_refresh(&editable.refresh)?;
-
-            let mut candidate = current.clone();
-            candidate.groups = editable.groups.clone();
-            // 默认分组不存在时归回全部（null）。
-            candidate.default_group_id = editable
-                .default_group_id
-                .clone()
-                .filter(|id| candidate.groups.iter().any(|group| &group.id == id));
-            for assignment in &editable.repo_groups {
-                let repo = candidate
-                    .repos
-                    .iter_mut()
-                    .find(|repo| repo.id == assignment.repo_id)
-                    .ok_or(CoreError::InvalidArgument)?;
-                // 归属指向不存在的分组（分组被删除）→ 归为未分组。
-                repo.group_id = assignment
-                    .group_id
-                    .clone()
-                    .filter(|id| candidate.groups.iter().any(|group| group.id == *id));
-            }
-            for assignment in &editable.repo_aliases {
-                let repo = candidate
-                    .repos
-                    .iter_mut()
-                    .find(|repo| repo.id == assignment.repo_id)
-                    .ok_or(CoreError::InvalidArgument)?;
-                // 别名规范化：去首尾空白、空白 = 清除、超长拒绝。
-                repo.alias = normalize_alias(assignment.alias.as_deref())?;
-            }
-            // 参照完整性对全部仓库生效：删除分组时设置页只提交空 repoGroups，
-            // 未列出的仓库也不能保留指向已删分组的悬挂归属。
-            for repo in &mut candidate.repos {
-                repo.group_id = repo
-                    .group_id
-                    .take()
-                    .filter(|id| candidate.groups.iter().any(|group| &group.id == id));
-            }
-            candidate.refresh = editable.refresh;
-            Ok(candidate)
-        })
+        self.mutate(|current| edit::apply(current, input))
     }
 
     /// 添加仓库：验证 + 规范化 + 去重 + 稳定 ID。重复规范路径返回既有记录，
@@ -379,7 +322,11 @@ impl SettingsService {
             return Ok(current);
         }
         let mut next = candidate;
-        next.revision = current.revision + 1;
+        // 版本号不能绕回 0，否则下一次打开会把刚保存的配置判成损坏。
+        next.revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(CoreError::SettingsIo)?;
         let text = serde_json::to_string_pretty(&next).map_err(|_| CoreError::SettingsIo)?;
         // 落盘失败：内存 / revision / 磁盘保持提交前版本。
         self.persist.persist(&self.path, &text)?;
@@ -392,21 +339,22 @@ impl SettingsService {
     }
 }
 
-fn validate_groups(groups: &[GroupSettings]) -> Result<(), CoreError> {
+/// 读盘校验和编辑都要检查每个仓库的归属，复用这里建好的索引。
+fn validate_groups(groups: &[GroupSettings]) -> Result<HashSet<&str>, CoreError> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for group in groups {
         if group.id.trim().is_empty() || group.name.trim().is_empty() {
             return Err(CoreError::InvalidArgument);
         }
-        if !ids.insert(group.id.clone()) {
+        if !ids.insert(group.id.as_str()) {
             return Err(CoreError::InvalidArgument);
         }
-        if !names.insert(group.name.clone()) {
+        if !names.insert(group.name.as_str()) {
             return Err(CoreError::InvalidArgument);
         }
     }
-    Ok(())
+    Ok(ids)
 }
 
 /// 刷新范围 1–60 分钟：显式拒绝，不静默夹取（与旧实现的 clamp 行为不同，
@@ -427,7 +375,7 @@ fn validate_settings_data(settings: &SettingsData) -> Result<(), CoreError> {
     if settings.revision < INITIAL_REVISION {
         return Err(CoreError::InvalidArgument);
     }
-    validate_groups(&settings.groups)?;
+    let group_ids = validate_groups(&settings.groups)?;
     validate_refresh(&settings.refresh)?;
     let mut repo_ids = HashSet::new();
     let mut paths = HashSet::new();
@@ -435,21 +383,17 @@ fn validate_settings_data(settings: &SettingsData) -> Result<(), CoreError> {
         if repo.id.trim().is_empty() || repo.path.trim().is_empty() {
             return Err(CoreError::InvalidArgument);
         }
-        if !repo_ids.insert(repo.id.clone()) || !paths.insert(repo.path.clone()) {
+        if !repo_ids.insert(repo.id.as_str()) || !paths.insert(repo.path.as_str()) {
             return Err(CoreError::InvalidArgument);
         }
         if let Some(group_id) = &repo.group_id {
-            if !settings.groups.iter().any(|group| &group.id == group_id) {
+            if !group_ids.contains(group_id.as_str()) {
                 return Err(CoreError::InvalidArgument);
             }
         }
     }
     if let Some(default_group_id) = &settings.default_group_id {
-        if !settings
-            .groups
-            .iter()
-            .any(|group| &group.id == default_group_id)
-        {
+        if !group_ids.contains(default_group_id.as_str()) {
             return Err(CoreError::InvalidArgument);
         }
     }

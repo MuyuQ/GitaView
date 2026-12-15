@@ -33,8 +33,15 @@ if (-not $SkipBuild) {
     $flutter = Get-Command flutter -ErrorAction SilentlyContinue
     if (-not $flutter) { Write-Error "flutter not on PATH; install Flutter SDK or activate env"; exit 1 }
     Write-Host "== flutter build windows --release =="
-    & flutter build windows --release
-    if ($LASTEXITCODE -ne 0) { Write-Error "flutter build failed"; exit 1 }
+    # Flutter looks for pubspec.yaml in the current directory, not the repository root.
+    Push-Location -LiteralPath $flutterProject
+    try {
+        & flutter build windows --release
+        if ($LASTEXITCODE -ne 0) { Write-Error "flutter build failed"; exit 1 }
+    }
+    finally {
+        Pop-Location
+    }
 }
 
 # 布局完整性：可执行文件、Flutter 引擎 DLL、Rust FFI DLL 与资产。

@@ -92,7 +92,7 @@ public sealed partial class SettingsPage : Page
                 return new ManagedRepoVm
                 {
                     RepoId = repo.Id,
-                    Name = repo.Name,
+                    Name = RepoStatusView.DisplayName(repo.Name, repo.Alias),
                     Path = repo.Path,
                     GroupOptions = groupOptions,
                     SelectedGroupIndex = selected,
@@ -178,7 +178,7 @@ public sealed partial class SettingsPage : Page
         {
             var engine = Engine!;
             await Task.Run(() => engine.RepoAdd(new RepoAddInput { Path = folder }));
-            ShowMessage("已添加仓库", folder, isError: false);
+            ShowMessage("仓库已在管理列表中", folder, isError: false);
             LoadFromEngine();
         }
         catch (Exception exception)
@@ -230,7 +230,7 @@ public sealed partial class SettingsPage : Page
             ScanActionsPanel.Visibility = scan.Paths.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (scan.Truncated)
             {
-                ShowMessage("扫描完成（结果被截断）", "候选过多，仅显示部分结果。", isError: false);
+                ShowMessage("扫描完成（结果被截断）", "未能扫描全部目录。可能达到扫描上限，或有目录无法读取。", isError: false);
             }
         }
         catch (Exception exception)
@@ -281,10 +281,10 @@ public sealed partial class SettingsPage : Page
                     failures.Add(path);
                 }
             }
-            ShowMessage(added > 0 ? "已添加候选仓库" : "没有添加任何仓库",
+            ShowMessage(added > 0 ? "已确认管理的仓库" : "没有添加任何仓库",
                 added > 0
-                    ? $"成功 {added} 个{(failures.Count > 0 ? $"；失败 {failures.Count} 个（无效路径或重复）" : "")}"
-                    : "所选候选均无效（不是 Git 仓库或已存在）",
+                    ? $"共 {added} 个（含已在列表中的仓库）{(failures.Count > 0 ? $"；失败 {failures.Count} 个" : "")}"
+                    : "未能添加所选仓库，请检查目录是否仍可访问。",
                 isError: added == 0);
             LoadFromEngine();
         }

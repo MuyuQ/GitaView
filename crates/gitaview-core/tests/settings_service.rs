@@ -5,8 +5,8 @@ use gitaview_core::error::CoreError;
 use gitaview_core::git::operation_lock::OperationLocks;
 use gitaview_core::model::RefreshPolicy;
 use gitaview_core::settings::{
-    GroupSettings, RepoGroupAssignment, SettingsEditable, SettingsPersist, SettingsSaveInput,
-    SettingsService, StartupWarning,
+    GroupSettings, RepoAliasAssignment, RepoGroupAssignment, SettingsEditable, SettingsPersist,
+    SettingsSaveInput, SettingsService, StartupWarning,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -295,10 +295,13 @@ fn repo_add_dedupes_canonical_paths_without_revision_bump() {
     let (first, saved) = service.repo_add(&repo, None).unwrap();
     assert_eq!(saved.revision, 2);
 
-    // 大小写不同的写法 → 规范化后命中同一路径。
-    let mut variant = repo.clone();
-    variant.pop();
-    variant.push("REPO");
+    // 区分大小写的卷上 REPO 不是同一个目录，改用确实存在的别名。
+    let upper = temp.join("REPO");
+    let variant = if upper.exists() {
+        upper
+    } else {
+        repo.join(".git").join("..")
+    };
     let (again, unchanged) = service.repo_add(&variant, None).unwrap();
     assert_eq!(again.id, first.id);
     assert_eq!(
@@ -662,6 +665,24 @@ fn valid_settings_json(patch: &str) -> String {
     )
 }
 
+#[test]
+fn exhausted_revision_keeps_the_last_valid_settings() {
+    let temp = unique_temp_dir("gitaview_revision_upper_bound");
+    fs::create_dir_all(&temp).unwrap();
+    let path = temp.join("settings.json");
+    let payload =
+        valid_settings_json("").replace("\"revision\":1", &format!("\"revision\":{}", u64::MAX));
+    fs::write(&path, &payload).unwrap();
+    let service = open(&temp);
+    let repo = fake_repo(&temp, "repo");
+    for _ in 0..2 {
+        assert_eq!(service.repo_add(&repo, None), Err(CoreError::SettingsIo));
+        assert_eq!(service.get().revision, u64::MAX);
+        assert_eq!(fs::read_to_string(&path).unwrap(), payload);
+    }
+    fs::remove_dir_all(temp).unwrap();
+}
+
 /// R09：解码成功但业务值非法（未知 schema、超范围刷新、重复 ID、失效引用、
 /// revision 0）→ 与坏 JSON 同等对待：隔离 + SETTINGS_RECOVERED + 默认值。
 #[test]
@@ -768,5 +789,112 @@ fn delete_group_sweeps_ownership_for_repos_not_listed() {
     let reopened = SettingsService::open(&temp).unwrap();
     assert!(reopened.warnings.is_empty());
     assert_eq!(reopened.service.get(), current);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn mixed_edits_preserve_identity_order_and_unmentioned_aliases() {
+    let temp = unique_temp_dir("gitaview_mixed_edit");
+    let service = open(&temp);
+    let (first, _) = service.repo_add(&fake_repo(&temp, "docs"), None).unwrap();
+    let (second, current) = service.repo_add(&fake_repo(&temp, "web"), None).unwrap();
+    let before = service
+        .save(SettingsSaveInput {
+            expected_revision: current.revision,
+            settings: SettingsEditable {
+                default_group_id: Some("old".into()),
+                repo_groups: vec![RepoGroupAssignment {
+                    repo_id: first.id.clone(),
+                    group_id: Some("old".into()),
+                }],
+                repo_aliases: vec![RepoAliasAssignment {
+                    repo_id: first.id.clone(),
+                    alias: Some("  文档  ".into()),
+                }],
+                ..editable(vec![group("old", "旧分组")])
+            },
+        })
+        .unwrap();
+
+    // 此次编辑删除旧组，只指定第二个仓库的归属与别名。
+    let request = SettingsEditable {
+        default_group_id: before.default_group_id.clone(),
+        repo_groups: vec![RepoGroupAssignment {
+            repo_id: second.id.clone(),
+            group_id: Some("new".into()),
+        }],
+        repo_aliases: vec![
+            RepoAliasAssignment {
+                repo_id: second.id.clone(),
+                alias: Some("暂定".into()),
+            },
+            RepoAliasAssignment {
+                repo_id: second.id.clone(),
+                alias: Some(" 官网 ".into()),
+            },
+        ],
+        ..editable(vec![group("new", "新分组")])
+    };
+    let saved = service
+        .save(SettingsSaveInput {
+            expected_revision: before.revision,
+            settings: request.clone(),
+        })
+        .unwrap();
+    assert_eq!(saved.revision, before.revision + 1);
+    assert_eq!(saved.default_group_id, None);
+    assert_eq!(saved.repos[0].id, first.id);
+    assert_eq!(saved.repos[0].group_id, None);
+    assert_eq!(saved.repos[0].alias.as_deref(), Some("文档"));
+    assert_eq!(saved.repos[1].id, second.id);
+    assert_eq!(saved.repos[1].group_id.as_deref(), Some("new"));
+    assert_eq!(saved.repos[1].alias.as_deref(), Some("官网"));
+    let repeated = service
+        .save(SettingsSaveInput {
+            expected_revision: saved.revision,
+            settings: request,
+        })
+        .unwrap();
+    assert_eq!(repeated, saved);
+    assert_eq!(open(&temp).get(), saved);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn bad_alias_cannot_partially_apply_or_hide_a_conflict() {
+    let temp = unique_temp_dir("gitaview_invalid_batch");
+    let service = open(&temp);
+    let (repo, before) = service.repo_add(&fake_repo(&temp, "docs"), None).unwrap();
+    let file = temp.join("settings.json");
+    let original = fs::read(&file).unwrap();
+    let settings = SettingsEditable {
+        repo_groups: vec![RepoGroupAssignment {
+            repo_id: repo.id.clone(),
+            group_id: Some("g".into()),
+        }],
+        repo_aliases: vec![
+            RepoAliasAssignment {
+                repo_id: repo.id.clone(),
+                alias: Some("字".repeat(65)),
+            },
+            RepoAliasAssignment {
+                repo_id: repo.id,
+                alias: None,
+            },
+        ],
+        ..editable(vec![group("g", "工具")])
+    };
+    for (revision, error) in [
+        (before.revision - 1, CoreError::SettingsConflict),
+        (before.revision, CoreError::InvalidArgument),
+    ] {
+        let result = service.save(SettingsSaveInput {
+            expected_revision: revision,
+            settings: settings.clone(),
+        });
+        assert_eq!(result, Err(error));
+        assert_eq!(service.get(), before);
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
     fs::remove_dir_all(temp).unwrap();
 }

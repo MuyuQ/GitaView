@@ -2,6 +2,14 @@
 
 > 2026-10-30 清理说明：旧客户端已从当前源码树移除。本文保留原生改造的历史方案或检查记录；旧源码路径、“保留旧工程”和旧发布命令不再适用。当前目录、命令与平台状态以 [原生架构说明](native-architecture.md) 和仓库 README 为准。
 
+## 当前源码入口（2026-12-13）
+
+下面带日期的版本与“待验证”状态来自当时的设备记录。查阅当前入口时，先看这三点：
+
+- Windows 的两套工程都在，WinUI 清单为 0.1.5.27，Flutter 清单为 0.2.0.0。二者包身份相同。Flutter 的历史 Windows 构建、签名安装与部分界面证据见[验收记录](native-platform-acceptance.md)第 2.1 节，不能据此认定每次新构建都已安装验证。
+- macOS 已有 Flutter Xcode 工程，产品名为 `gitaview.app`，工程包含 Swift 平台插件。下方第 3 节是早期设想；Debug 构建与正式签名、公证、安装是不同的验证步骤。
+- [native-ci](../.github/workflows/native-ci.yml) 分为 `windows`、`windows-flutter`、`macos-core`、`macos-flutter`。前两项分别检查 WinUI 和 Flutter 的 Windows 链路，后两项分别检查共享核心与 Dart 层、macOS 客户端编译。应用层命令见[Flutter 宿主说明](../apps/flutter/README.md)。
+
 维护规则：本文件由 N00 首次填写，每次工具链或身份变化时更新。状态字段：
 
 - 已验证：本机实际命令输出确认，附检查日期。

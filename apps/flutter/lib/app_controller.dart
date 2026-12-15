@@ -741,7 +741,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       await gateway.repoAdd(path: folder);
-      _settingsMessage = GvMessage('已添加仓库', folder, isError: false);
+      _settingsMessage = GvMessage('仓库已在管理列表中', folder, isError: false);
       await _reloadSettingsQuiet();
     } catch (error) {
       _settingsMessage =
@@ -770,7 +770,7 @@ class AppController extends ChangeNotifier {
       }
       if (scan.truncated) {
         _settingsMessage = GvMessage(
-            '扫描完成（结果被截断）', '候选过多，仅显示部分结果。', isError: false);
+            '扫描完成（结果被截断）', '未能扫描全部目录。可能达到扫描上限，或有目录无法读取。', isError: false);
       }
     } catch (error) {
       _settingsMessage =
@@ -814,10 +814,10 @@ class AppController extends ChangeNotifier {
       }
     }
     _settingsMessage = GvMessage(
-      added > 0 ? '已添加候选仓库' : '没有添加任何仓库',
+      added > 0 ? '已确认管理的仓库' : '没有添加任何仓库',
       added > 0
-          ? '成功 $added 个${failures.isNotEmpty ? '；失败 ${failures.length} 个（无效路径或重复）' : ''}'
-          : '所选候选均无效（不是 Git 仓库或已存在）',
+          ? '共 $added 个（含已在列表中的仓库）${failures.isNotEmpty ? '；失败 ${failures.length} 个' : ''}'
+          : '未能添加所选仓库，请检查目录是否仍可访问。',
       isError: added == 0,
     );
     _scanBusy = false;

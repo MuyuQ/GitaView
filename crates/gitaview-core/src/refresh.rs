@@ -9,8 +9,8 @@ use crate::git::discovery::StopFlag;
 use crate::model::RepoStatus;
 use crate::registry::RepoRecord;
 use crate::settings::RepoSettings;
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// 单个慢仓库（挂死的网络驱动器等）只占用一个 worker。
 pub const COLLECT_WORKERS: usize = 8;
@@ -60,51 +60,47 @@ pub fn collect_statuses(
         return Some(Vec::new());
     }
     let worker_count = repos.len().min(COLLECT_WORKERS);
-    let queue = Arc::new(Mutex::new(VecDeque::from(repos.to_vec())));
-    let results = Arc::new(Mutex::new(Vec::with_capacity(repos.len())));
-
-    let mut handles = Vec::with_capacity(worker_count);
-    for _ in 0..worker_count {
-        let queue = Arc::clone(&queue);
-        let results = Arc::clone(&results);
-        let stop = stop.clone();
-        let policy = *policy;
-        handles.push(std::thread::spawn(move || loop {
+    // 作用域线程借用仓库记录，免去再复制一整份记录和路径。
+    let queue = Mutex::new(repos.iter());
+    let results = Mutex::new(Vec::with_capacity(repos.len()));
+    run_workers(worker_count, || loop {
+        let repo = {
+            let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
             if stop.is_stopped() {
                 return;
             }
-            let repo = {
-                let mut queue = match queue.lock() {
-                    Ok(queue) => queue,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                match queue.pop_front() {
-                    Some(repo) => repo,
-                    None => return,
-                }
-            };
-            let result = branch_state_monitored(&repo.path, &policy, &stop);
-            let status = repo_status_from_state(&repo, result);
-            let mut results = match results.lock() {
-                Ok(results) => results,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            results.push(status);
-        }));
-    }
-
-    for handle in handles {
-        handle.join().ok()?; // None = worker panic → 全局失败
-    }
-    let mut statuses = match Arc::try_unwrap(results) {
-        Ok(mutex) => match mutex.into_inner() {
-            Ok(statuses) => statuses,
-            Err(poisoned) => poisoned.into_inner(),
-        },
-        Err(_) => return None, // 仍有 worker 持有：理论不可达（全部 join 完成）
-    };
+            let Some(repo) = queue.next() else { return };
+            repo
+        };
+        let result = branch_state_monitored(&repo.path, policy, stop);
+        let status = repo_status_from_state(repo, result);
+        results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(status);
+    })?;
+    let mut statuses = results.into_inner().unwrap_or_else(|e| e.into_inner());
     statuses.sort_by(|left, right| left.id.cmp(&right.id));
     Some(statuses)
+}
+
+/// 创建线程失败或有线程 panic 时整轮报错。仍须逐个等待已启动的线程，
+/// 不把上轮 Git 命令留在后台与新一轮采集或退出清理重叠。
+fn run_workers(count: usize, worker: impl Fn() + Sync) -> Option<()> {
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(count);
+        for _ in 0..count {
+            match std::thread::Builder::new().spawn_scoped(scope, &worker) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => break,
+            }
+        }
+        let mut success = handles.len() == count;
+        for handle in handles {
+            success &= handle.join().is_ok();
+        }
+        success.then_some(())
+    })
 }
 
 /// 引擎内部：把采集行按仓库 ID 建索引，供配置重投影复用。
@@ -154,6 +150,21 @@ mod tests {
             group_id: None,
             alias: None,
         }
+    }
+
+    #[test]
+    fn worker_failure_is_reported_after_all_siblings_exit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = AtomicUsize::new(0);
+        let finished = AtomicUsize::new(0);
+        let outcome = run_workers(3, || {
+            if started.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("simulated worker failure");
+            }
+            finished.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(outcome, None);
+        assert_eq!(finished.load(Ordering::SeqCst), 2);
     }
 
     #[test]

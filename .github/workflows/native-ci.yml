@@ -115,8 +115,7 @@ jobs:
 
   macos-core:
     # macOS 上验证共享 Rust 核心（跨平台）：gitaview-core / gitaview-ffi 的
-    # 测试与静态检查。原生 macOS 应用构建仍阻塞于签名身份
-    #（见 docs/native-platform-matrix.md），不在此伪装验证。
+    # 测试与静态检查。Flutter 应用的 Debug 编译由 macos-flutter 单独执行。
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -157,11 +156,11 @@ jobs:
           flutter test --no-pub
 
   macos-flutter:
-    # macOS Flutter 客户端编译验证：ad-hoc 签名的 Debug 构建不需要签名
-    # 身份（应用本体 Swift 代码此前从未被机器编译过，本 job 首次补上这层
-    # 验证）。产物附 libgitaview_ffi.dylib（Contents/MacOS）使其可直接
-    # 运行；GUI / 签名 / 公证 / 实机验收仍不在 CI 伪装。
+    # Debug 构建用于开发检查，不代表 GUI、发布签名或公证已验收。
     runs-on: macos-latest
+    env:
+      # 从仓库根定位。Runner 是 Xcode target，产品名取自 AppInfo.xcconfig。
+      MACOS_DEBUG_APP: apps/flutter/build/macos/Build/Products/Debug/gitaview.app
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust stable
@@ -180,10 +179,13 @@ jobs:
         run: flutter build macos --debug --no-pub
       - name: Bundle Rust FFI dylib into app
         run: |
-          cp target/release/libgitaview_ffi.dylib             "build/macos/Build/Products/Debug/Runner.app/Contents/MacOS/"
+          bin_dir="$MACOS_DEBUG_APP/Contents/MacOS"
+          test -x "$bin_dir/gitaview"
+          cp target/release/libgitaview_ffi.dylib "$bin_dir/"
+          cmp target/release/libgitaview_ffi.dylib "$bin_dir/libgitaview_ffi.dylib"
       - name: Upload dev artifact
         uses: actions/upload-artifact@v7
         with:
           name: gitaview-flutter-macos-dev
-          path: apps/flutter/build/macos/Build/Products/Debug/Runner.app
+          path: ${{ env.MACOS_DEBUG_APP }}
           if-no-files-found: error

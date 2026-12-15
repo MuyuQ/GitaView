@@ -273,7 +273,7 @@ pub fn engine_create(config: EngineConfig) -> Result<EngineStartup, CoreError> {
         .enabled
         .then(|| clock.monotonic_ms() + interval_ms(&settings.refresh));
 
-    let repo_count = opened.service.get().repos.len();
+    let repo_count = settings.repos.len();
     let inner = Arc::new(EngineInner {
         session_id: config.session_id.unwrap_or_else(generate_session_id),
         settings: opened.service,
@@ -290,7 +290,7 @@ pub fn engine_create(config: EngineConfig) -> Result<EngineStartup, CoreError> {
             completed_request_id: 0,
             is_refreshing: false,
             next_due_mono: next_due,
-            settings: settings.clone(),
+            settings,
             collected: HashMap::new(),
             attempted_at: None,
             last_success_at: None,
@@ -548,7 +548,7 @@ fn scan_loop(inner: Arc<EngineInner>) {
             drop(state);
             diagnostics::log(
                 "scan.discarded",
-                format!("request={repos} settings_revision={revision} (配置变化，等待下轮覆盖)"),
+                format!("request={captured_request} repos={repos} settings_revision={revision} (配置变化，等待下轮覆盖)"),
             );
             inner.changed.notify_all();
             continue;
@@ -669,7 +669,10 @@ impl Engine {
     pub fn view_query(&self, query: crate::view::ViewQuery) -> crate::view::ViewResult {
         let state = self.inner.lock_state();
         let snapshot = build_snapshot(&state, &self.inner.session_id);
-        crate::view::query_view(&snapshot, &state.settings.groups, query)
+        let groups = state.settings.groups.clone();
+        // 同一版本的行和分组已经取齐，搜索、排序期间无需阻塞刷新发布或停止。
+        drop(state);
+        crate::view::query_view(&snapshot, &groups, query)
     }
 
     /// 目录扫描（N09）：发现候选，不自动添加；预算 / 死线 / 停止中止 → truncated。

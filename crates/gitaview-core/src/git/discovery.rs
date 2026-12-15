@@ -34,7 +34,7 @@ impl StopFlag {
     }
 }
 
-/// 扫描结果：truncated=true 表示因预算 / 死线 / 停止未完成全量遍历。
+/// 扫描结果：truncated=true 表示因预算 / 死线 / 停止 / 读取失败未完成全量遍历。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanOutcome {
     pub paths: Vec<PathBuf>,
@@ -83,6 +83,8 @@ struct ScanBudget {
     visited: usize,
     /// 预算耗尽时记录原因；外部停止单独通过 stop 标志表达。
     exhausted: bool,
+    /// 一处分支不可读时仍继续扫描同级目录，但结果不得标成完整。
+    incomplete: bool,
 }
 
 impl ScanBudget {
@@ -91,15 +93,22 @@ impl ScanBudget {
             deadline: Instant::now() + SCAN_DEADLINE,
             visited: 0,
             exhausted: false,
+            incomplete: false,
         }
     }
 
-    fn exhausted(&mut self) -> bool {
-        self.visited += 1;
-        if self.visited > MAX_SCAN_ENTRIES || Instant::now() >= self.deadline {
-            self.exhausted = true;
-        }
+    fn expired(&mut self) -> bool {
+        self.exhausted |= Instant::now() >= self.deadline;
         self.exhausted
+    }
+
+    fn visit_entry(&mut self) -> bool {
+        if self.visited >= MAX_SCAN_ENTRIES || self.expired() {
+            self.exhausted = true;
+            return false;
+        }
+        self.visited += 1;
+        true
     }
 }
 
@@ -116,7 +125,7 @@ pub fn scan_repositories(root: &Path, stop: &StopFlag) -> ScanOutcome {
     scan_inner(root, &mut found, 0, &mut budget, stop);
     found.sort();
     ScanOutcome {
-        truncated: budget.exhausted || stop.is_stopped(),
+        truncated: budget.incomplete || budget.expired() || stop.is_stopped(),
         paths: found,
     }
 }
@@ -130,7 +139,7 @@ fn scan_inner(
 ) {
     // 停止检查在遍历点：15 秒不是单个文件系统调用的硬保证，
     // 但停止后不再进入新目录。
-    if stop.is_stopped() || depth > MAX_SCAN_DEPTH || budget.exhausted() {
+    if stop.is_stopped() || depth > MAX_SCAN_DEPTH || budget.expired() {
         return;
     }
     if is_git_repo(path) {
@@ -139,25 +148,31 @@ fn scan_inner(
     }
 
     let Ok(entries) = fs::read_dir(path) else {
+        budget.incomplete = true;
         return;
     };
 
-    for entry in entries.flatten() {
-        // 平铺的大目录（海量文件）同样受预算约束，避免无界元数据调用。
-        if stop.is_stopped() || budget.exhausted() {
+    for entry in entries {
+        // 只在取出条目时计费一次；进入子目录只检查停止和截止时间。
+        if stop.is_stopped() || !budget.visit_entry() {
             return;
         }
-        let child = entry.path();
-        let Ok(metadata) = fs::symlink_metadata(&child) else {
+        let Ok(entry) = entry else {
+            budget.incomplete = true;
             continue;
         };
-        if metadata.file_type().is_symlink() {
+        // DirEntry 的类型查询不跟随符号链接；通常可复用目录枚举的结果。
+        let Ok(kind) = entry.file_type() else {
+            budget.incomplete = true;
+            continue;
+        };
+        if !kind.is_dir() || kind.is_symlink() {
             continue;
         }
-        if metadata.is_dir() && !should_skip_dir(&child) {
+        let child = entry.path();
+        if !should_skip_dir(&child) {
             scan_inner(&child, found, depth + 1, budget, stop);
-            if Instant::now() >= budget.deadline {
-                budget.exhausted = true;
+            if budget.expired() {
                 return;
             }
         }
@@ -215,6 +230,39 @@ mod tests {
     }
 
     #[test]
+    fn directory_entries_are_charged_once() {
+        let temp = unique_temp_dir("gitaview_scan_count");
+        fs::create_dir_all(temp.join("repo/.git")).unwrap();
+        fs::write(temp.join("file"), "").unwrap();
+        let mut budget = ScanBudget::new();
+        let mut found = Vec::new();
+        scan_inner(&temp, &mut found, 0, &mut budget, &StopFlag::new());
+        assert_eq!(found, vec![temp.join("repo")]);
+        assert_eq!(budget.visited, 2, "one file and one directory");
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn incomplete_directory_read_reports_partial_result() {
+        let missing = unique_temp_dir("gitaview_scan_disappeared");
+        let result = scan_repositories(&missing, &StopFlag::new());
+        assert!(result.paths.is_empty());
+        assert!(result.truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scanning_skips_links_but_keeps_real_repositories() {
+        let temp = unique_temp_dir("gitaview_scan_link");
+        fs::create_dir_all(temp.join("repo/.git")).unwrap();
+        std::os::unix::fs::symlink(temp.join("repo"), temp.join("alias")).unwrap();
+        let result = scan_repositories(&temp, &StopFlag::new());
+        assert_eq!(result.paths, vec![temp.join("repo")]);
+        assert!(!result.truncated);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     fn scan_stops_at_max_depth() {
         let temp = unique_temp_dir("gitaview_core_scan_depth");
         let mut deep = temp.clone();
@@ -239,6 +287,7 @@ mod tests {
             deadline: Instant::now() + SCAN_DEADLINE,
             visited: MAX_SCAN_ENTRIES.saturating_sub(4),
             exhausted: false,
+            incomplete: false,
         };
         let mut found = Vec::new();
         scan_inner(&temp, &mut found, 0, &mut budget, &StopFlag::new());
@@ -261,6 +310,7 @@ mod tests {
             deadline: Instant::now() - Duration::from_secs(1),
             visited: 0,
             exhausted: false,
+            incomplete: false,
         };
         let mut found = Vec::new();
         scan_inner(&temp, &mut found, 0, &mut budget, &StopFlag::new());

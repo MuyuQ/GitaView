@@ -672,7 +672,7 @@ class _ManagedRepoRowState extends State<_ManagedRepoRow> {
             ),
             // 别名（用户反馈：帮助快速识别）。Enter 提交 / 失焦提交。
             Tooltip(
-              message: '别名：在仓库列表中代替目录名显示，留空恢复目录名',
+              message: '别名：显示在目录名后的括号里，留空可清除',
               child: SizedBox(
                 width: 132,
                 child: _SettingsTextBox(
